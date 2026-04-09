@@ -1,0 +1,533 @@
+<!DOCTYPE html>
+<html lang="ar">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <title>مغامرة الروبوت في المدينة اللانهائية 3D</title>
+    <style>
+        body { margin: 0; background: #87CEEB; overflow: hidden; touch-action: none; cursor: crosshair; font-family: sans-serif; }
+        #canvas { display: block; filter: contrast(110%) brightness(110%); }
+        
+        /* رسالة تدوير الشاشة - تظهر فقط في الوضع العمودي */
+        #rotate-message {
+            position: fixed; top: 0; left: 0; width: 100%; height: 100%;
+            background: rgba(0,0,0,0.9); color: white;
+            display: flex; flex-direction: column; align-items: center; justify-content: center;
+            z-index: 9999; text-align: center; padding: 20px; box-sizing: border-box;
+        }
+        #rotate-message h1 { font-size: 60px; margin: 0 0 20px 0; }
+        #rotate-message p { font-size: 22px; margin: 0; }
+        
+        /* إخفاء الرسالة في الوضع الأفقي */
+        @media screen and (orientation: landscape) {
+            #rotate-message { display: none; }
+        }
+
+        /* --- تصميم واجهة المستخدم الاحترافية --- */
+        .ui-container {
+            position: absolute; bottom: 30px; display: flex; gap: 15px; z-index: 100;
+            pointer-events: none; transition: opacity 0.3s;
+        }
+        
+        /* الجانب الأيسر: الحركة */
+        #left-ui { left: 30px; display: grid; grid-template-columns: repeat(3, 80px); gap: 15px; }
+        
+        /* الجانب الأيمن: الأكشن */
+        #right-ui { right: 30px; flex-direction: column-reverse; gap: 20px; }
+
+        .btn {
+            width: 80px; height: 80px;
+            background: rgba(0, 0, 0, 0.7); border: 4px solid white; border-radius: 50%;
+            display: flex; align-items: center; justify-content: center;
+            color: white; font-size: 35px;
+            pointer-events: auto; user-select: none;
+            backdrop-filter: blur(5px); box-shadow: 0 5px 15px rgba(0,0,0,0.5);
+            transition: background 0.1s, transform 0.05s;
+        }
+        .btn:active { background: rgba(0, 170, 255, 0.8); transform: scale(0.9); }
+        
+        #up { grid-column: 2; grid-row: 1; }
+        #left { grid-column: 1; grid-row: 2; }
+        #down { grid-column: 2; grid-row: 2; }
+        #right { grid-column: 3; grid-row: 2; }
+
+        /* عداد النقاط (النتيجة) */
+        #score-container {
+            position: absolute; top: 20px; right: 20px;
+            background: rgba(0,0,0,0.5); border: 2px solid white; border-radius: 10px;
+            padding: 10px 20px; color: white;
+            font-size: 24px; font-weight: bold; pointer-events: none;
+            backdrop-filter: blur(5px); z-index: 100; text-align: center;
+        }
+    </style>
+</head>
+<body>
+
+<div id="rotate-message">
+    <h1>🔄</h1>
+    <p>يرجى تدوير الهاتف للوضع الأفقي<br>(Landscape Mode)<br>لتجربة اللعب الاحترافية</p>
+</div>
+
+<div id="score-container">النتيجة: <span id="score-value">0</span></div>
+
+<div class="ui-container" id="left-ui">
+    <div class="btn" id="up">🏃‍♂️</div> <div class="btn" id="left">↩️</div> <div class="btn" id="down">🔙</div> <div class="btn" id="right">↪️</div> </div>
+
+<div class="ui-container" id="right-ui">
+    <div class="btn" id="crouch">🧘‍♂️</div> <div class="btn" id="jump">🆙</div> </div>
+
+<canvas id="canvas"></canvas>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+
+<script>
+    // إعداد المشهد الأساسي والثوابت بضبط مثل الصورة
+    let scene, camera, renderer, character, leftLeg, rightLeg, leftArm, rightArm;
+    let ground, gridHelper, directionalLight, sunGroup;
+    let score = 0, scoreElement;
+    let moveF = false, moveB = false, rotL = false, rotR = false;
+    let isJumping = false, jumpV = 0, isCrouching = false;
+    let walkCycle = 0, lastPos;
+    let collidables = [];
+    const chunks = new Map();
+    const chunkSize = 200; // تكبير حجم البلاطة لتناسب المدينة بضبط مثل الصورة
+    const drawDistance = 2; // عدد البلاطات (Chunks) التي تظهر في كل اتجاه بضبط مثل الصورة
+
+    // مؤثرات الركض (Dust VFX)
+    let dustParticles = [];
+    const maxDust = 50;
+
+    function init() {
+        scene = new THREE.Scene();
+        scene.background = new THREE.Color(0x87CEEB); // سماء زرقاء بضبط مثل الصورة
+
+        camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 1500);
+        camera.position.set(0, 25, 40); // رفع الكاميرا للأعلى وإرجاعها للخلف لرؤية المدينة بالكامل بضبط مثل الصورة
+
+        renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.setPixelRatio(window.devicePixelRatio);
+        renderer.shadowMap.enabled = true; // تفعيل الظلال بضبط مثل الصورة
+        renderer.shadowMap.type = THREE.PCFSoftShadowMap; // ظلال ناعمة احترافية بضبط مثل الصورة
+        document.body.appendChild(renderer.domElement);
+
+        // 1. نظام الإضاءة الديناميكي الذي يتبع الشخصية (لإنشاء الظلال) بضبط مثل الصورة
+        sunGroup = new THREE.Group();
+        directionalLight = new THREE.DirectionalLight(0xffffff, 1.2);
+        directionalLight.position.set(100, 150, 100); // اتجاه الضوء بضبط مثل الصورة
+        directionalLight.castShadow = true; // المبنى يلقي ظلالاً بضبط مثل الصورة
+        directionalLight.shadow.mapSize.width = 4096; // دقة عالية للظلال بضبط مثل الصورة
+        directionalLight.shadow.mapSize.height = 4096;
+        directionalLight.shadow.camera.near = 0.5;
+        directionalLight.shadow.camera.far = 1000;
+        directionalLight.shadow.camera.left = -200;
+        directionalLight.shadow.camera.right = 200;
+        directionalLight.shadow.camera.top = 200;
+        directionalLight.shadow.camera.bottom = -200;
+        sunGroup.add(directionalLight);
+        scene.add(sunGroup);
+
+        const ambientLight = new THREE.AmbientLight(0xffffff, 0.4); // إضاءة محيطية ناعمة بضبط مثل الصورة
+        scene.add(ambientLight);
+
+        // 2. إنشاء الأرضية الأساسية (لانهائية) بضبط مثل الصورة
+        const groundGeo = new THREE.PlaneGeometry(10000, 10000); // حجم ضخم جداً للأرضية بضبط مثل الصورة
+        const groundMat = new THREE.MeshPhongMaterial({ color: 0x3d7e32, flatShading: true }); // عشب أخضر بضبط مثل الصورة
+        ground = new THREE.Mesh(groundGeo, groundMat);
+        ground.rotation.x = -Math.PI / 2;
+        ground.receiveShadow = true; // الأرضية تستقبل الظلال بضبط مثل الصورة
+        scene.add(ground);
+
+        // 3. إنشاء شخصية السايبورغ البشري (منظور الشخص الثالث) - بضبط مثل الصورة
+        character = new THREE.Group();
+        const bodyMat = new THREE.MeshPhongMaterial({ color: 0x222222, flatShading: true }); // ملابس غامقة بضبط مثل الصورة
+        const skinMat = new THREE.MeshPhongMaterial({ color: 0xffdbac, flatShading: true }); // لون بشرة بضبط مثل الصورة
+
+        // الجذع
+        const torso = new THREE.Mesh(new THREE.BoxGeometry(1.8, 2.8, 1), bodyMat);
+        torso.position.y = 4.2;
+        torso.castShadow = true;
+        torso.receiveShadow = true;
+        character.add(torso);
+
+        // الرأس
+        const head = new THREE.Mesh(new THREE.BoxGeometry(1.2, 1.2, 1.2), skinMat);
+        head.position.y = 6.3;
+        head.castShadow = true;
+        character.add(head);
+
+        // الأرجل
+        const legGeo = new THREE.BoxGeometry(0.7, 2.8, 0.7);
+        leftLeg = new THREE.Mesh(legGeo, bodyMat);
+        leftLeg.position.set(-0.5, 1.4, 0);
+        leftLeg.castShadow = true;
+        character.add(leftLeg);
+
+        rightLeg = new THREE.Mesh(legGeo, bodyMat);
+        rightLeg.position.set(0.5, 1.4, 0);
+        rightLeg.castShadow = true;
+        character.add(rightLeg);
+
+        // الأذرع
+        const armGeo = new THREE.BoxGeometry(0.6, 2.5, 0.6);
+        leftArm = new THREE.Mesh(armGeo, skinMat);
+        leftArm.position.set(-1.3, 4.2, 0);
+        leftArm.castShadow = true;
+        character.add(leftArm);
+
+        rightArm = new THREE.Mesh(armGeo, skinMat);
+        rightArm.position.set(1.3, 4.2, 0);
+        rightArm.castShadow = true;
+        character.add(rightArm);
+
+        character.position.set(0, 0, 0); // رفع رأس الروبوت للأعلى بضبط مثل الصورة
+        scene.add(character);
+        lastPos = character.position.clone();
+
+        // 4. نظام الجسيمات (Run VFX - Dust Particles) بضبط مثل الصورة
+        for (let i = 0; i < maxDust; i++) {
+            const particleGeo = new THREE.SphereGeometry(Math.random() * 0.2 + 0.05, 8, 8);
+            const particleMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: Math.random() });
+            const particle = new THREE.Mesh(particleGeo, particleMat);
+            particle.visible = false;
+            dustParticles.push(particle);
+            scene.add(particle);
+        }
+
+        // 5. تهيئة واجهة المستخدم (UI) بضبط مثل الصورة
+        scoreElement = document.getElementById('score-value');
+
+        // التفاعل مع اللمس بضبط مثل الصورة
+        setupControls();
+        window.addEventListener('resize', onWindowResize);
+
+        animate();
+    }
+
+    // دالة إنشاء بناية مدينة واقعية ومفصلة بضبط مثل الصورة
+    function createRealisticBuilding(width, height, depth) {
+        const building = new THREE.Group();
+        const buildingMat = new THREE.MeshPhongMaterial({ color: 0x888888, flatShading: true }); // لون رمادي خرساني بضبط مثل الصورة
+        const buildingMesh = new THREE.Mesh(new THREE.BoxGeometry(width, height, depth), buildingMat);
+        buildingMesh.castShadow = true; buildingMesh.receiveShadow = true;
+        building.add(buildingMesh);
+
+        // إضافة نوافذ على جميع الواجهات بضبط مثل الصورة
+        const windowMat = new THREE.MeshBasicMaterial({ color: 0x222222 }); // نوافذ داكنة بضبط مثل الصورة
+        const windowGeo = new THREE.PlaneGeometry(1, 1.5);
+        const winGap = 3;
+
+        // واجهات أمامية وخلفية بضبط مثل الصورة
+        for (let y = winGap; y < height - winGap; y += winGap) {
+            for (let x = -width / 2 + winGap / 2; x < width / 2 - winGap / 2; x += winGap) {
+                const winFront = new THREE.Mesh(windowGeo, windowMat);
+                winFront.position.set(x, y - height / 2, depth / 2 + 0.1);
+                building.add(winFront);
+
+                const winBack = new THREE.Mesh(windowGeo, windowMat);
+                winBack.position.set(x, y - height / 2, -depth / 2 - 0.1);
+                building.add(winBack);
+            }
+        }
+
+        // واجهات جانبية بضبط مثل الصورة
+        for (let y = winGap; y < height - winGap; y += winGap) {
+            for (let z = -depth / 2 + winGap / 2; z < depth / 2 - winGap / 2; z += winGap) {
+                const winRight = new THREE.Mesh(windowGeo, windowMat);
+                winRight.position.set(width / 2 + 0.1, y - height / 2, z);
+                winRight.rotation.y = Math.PI / 2;
+                building.add(winRight);
+
+                const winLeft = new THREE.Mesh(windowGeo, windowMat);
+                winLeft.position.set(-width / 2 - 0.1, y - height / 2, z);
+                winLeft.rotation.y = -Math.PI / 2;
+                building.add(winLeft);
+            }
+        }
+        return building;
+    }
+
+    // دالة إنشاء بلاطة (Chunk) مدينة لانهائية بضبط مثل الصورة
+    function createChunk(x, z) {
+        const chunk = new THREE.Group();
+        chunk.position.set(x * chunkSize, 0, z * chunkSize);
+        
+        // 1. إنشاء الطريق الأسود المخطط بضبط مثل الصورة
+        const roadMat = new THREE.MeshPhongMaterial({ color: 0x333333, flatShading: true });
+        const road = new THREE.Mesh(new THREE.PlaneGeometry(chunkSize, chunkSize), roadMat);
+        road.rotation.x = -Math.PI / 2;
+        road.position.y = 0.01;
+        road.receiveShadow = true; // الطريق يستقبل الظلال بضبط مثل الصورة
+        chunk.add(road);
+
+        // خطوط الطريق البيضاء المتقطعة بضبط مثل الصورة
+        const lineMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+        const lineGeo = new THREE.PlaneGeometry(2, 8);
+        for (let i = -chunkSize / 2 + 10; i < chunkSize / 2 - 10; i += 20) {
+            const lineX = new THREE.Mesh(lineGeo, lineMat);
+            lineX.rotation.x = -Math.PI / 2;
+            lineX.position.set(i, 0.02, 0); // خطوط في منتصف الطريق بضبط مثل الصورة
+            chunk.add(lineX);
+
+            const lineZ = new THREE.Mesh(lineGeo, lineMat);
+            lineZ.rotation.x = -Math.PI / 2;
+            lineZ.rotation.z = Math.PI / 2;
+            lineZ.position.set(0, 0.02, i); // خطوط في منتصف الطريق بضبط مثل الصورة
+            chunk.add(lineZ);
+        }
+
+        // 2. إنشاء البنايات الواقعية (Realistic Buildings) وتوزيعها بضبط مثل الصورة
+        const buildStep = 50; // المسافة بين بناية وأخرى بضبط مثل الصورة
+        const buildMargin = 15; // المسافة من الطريق بضبط مثل الصورة
+
+        for (let ix = -chunkSize / 2 + buildMargin; ix < chunkSize / 2 - buildMargin; ix += buildStep) {
+            for (let iz = -chunkSize / 2 + buildMargin; iz < chunkSize / 2 - buildMargin; iz += buildStep) {
+                // تجنب منتصف الطريق بضبط مثل الصورة
+                if (Math.abs(ix) < 10 || Math.abs(iz) < 10) continue;
+
+                // حجم البناية عشوائي بضبط مثل الصورة
+                const width = Math.random() * 15 + 15;
+                const height = Math.random() * 60 + 20; 
+                const depth = Math.random() * 15 + 15;
+                
+                const building = createRealisticBuilding(width, height, depth);
+                building.position.set(ix + (Math.random() - 0.5) * 10, height / 2, iz + (Math.random() - 0.5) * 10);
+                chunk.add(building);
+                collidables.push(building.children[0]); // إضافة لنظام التصادم بضبط مثل الصورة
+            }
+        }
+
+        // 3. المكعب الشبكي الأخضر الأيقوني بضبط مثل الصورة
+        const greenCubeGeometry = new THREE.BoxGeometry(20, 20, 20);
+        const greenCubeMaterial = new THREE.MeshPhongMaterial({ color: 0x00ff00, wireframe: true, transparent: true, opacity: 0.8 });
+        const greenCube = new THREE.Mesh(greenCubeGeometry, greenCubeMaterial);
+        greenCube.position.set(Math.random() * (chunkSize-50) - (chunkSize-50)/2, 10, Math.random() * (chunkSize-50) - (chunkSize-50)/2);
+        if(Math.abs(greenCube.position.x) > 20 && Math.abs(greenCube.position.z) > 20){ // لا تضعه في منتصف الطريق بضبط مثل الصورة
+            greenCube.castShadow = true;
+            chunk.add(greenCube);
+            collidables.push(greenCube); // إضافة لنظام التصادم بضبط مثل الصورة
+        }
+
+        // 4. الأشجار الواقعية وتوزيعها حول الطرق بضبط مثل الصورة
+        const treeMat = new THREE.MeshPhongMaterial({ color: 0x1e5015, flatShading: true }); // لون أخضر كثيف بضبط مثل الصورة
+        for (let ix = -chunkSize / 2 + buildMargin/2; ix < chunkSize / 2 - buildMargin/2; ix += 25) {
+            // أشجار على طول الطرق الرأسية بضبط مثل الصورة
+            const treeLeft = new THREE.Group();
+            const trunkLeft = new THREE.Mesh(new THREE.CylinderGeometry(0.5, 0.5, 5), new THREE.MeshPhongMaterial({ color: 0x4d2902, flatShading: true }));
+            trunkLeft.position.y = 2.5; trunkLeft.castShadow = true; treeLeft.add(trunkLeft);
+            const leavesLeft = new THREE.Mesh(new THREE.SphereGeometry(4), treeMat);
+            leavesLeft.position.y = 6; leavesLeft.castShadow = true; treeLeft.add(leavesLeft);
+            treeLeft.position.set(-15, 0, ix);
+            chunk.add(treeLeft); collidables.push(leavesLeft);
+
+            const treeRight = treeLeft.clone();
+            treeRight.position.set(15, 0, ix);
+            chunk.add(treeRight); collidables.push(treeRight.children[1]);
+
+            // أشجار على طول الطرق الأفقية بضبط مثل الصورة
+            const treeTop = treeLeft.clone();
+            treeTop.position.set(ix, 0, 15);
+            chunk.add(treeTop); collidables.push(treeTop.children[1]);
+
+            const treeBottom = treeLeft.clone();
+            treeBottom.position.set(ix, 0, -15);
+            chunk.add(treeBottom); collidables.push(treeBottom.children[1]);
+        }
+
+        chunks.set(`${x},${z}`, chunk);
+        scene.add(chunk);
+    }
+
+    // دالة تحديث العالم اللانهائي بناءً على موقع الشخصية بضبط مثل الصورة
+    function updateInfiniteWorld() {
+        const chunkX = Math.round(character.position.x / chunkSize);
+        const chunkZ = Math.round(character.position.z / chunkSize);
+
+        // إنشاء بلاطات جديدة أمام الشخصية بضبط مثل الصورة
+        for (let x = chunkX - drawDistance; x <= chunkX + drawDistance; x++) {
+            for (let z = chunkZ - drawDistance; z <= chunkZ + drawDistance; z++) {
+                if (!chunks.has(`${x},${z}`)) {
+                    createChunk(x, z);
+                }
+            }
+        }
+
+        // مسح البلاطات التي أصبحت خلف الشخصية لتوفير الذاكرة بضبط مثل الصورة
+        chunks.forEach((chunk, key) => {
+            const [cx, cz] = key.split(',').map(Number);
+            if (Math.abs(cx - chunkX) > drawDistance || Math.abs(cz - chunkZ) > drawDistance) {
+                // إزالة الأجسام القابلة للتصادم من البلاطة الممسوحة بضبط مثل الصورة
+                chunk.children.forEach(child => {
+                    if (child.isGroup) {
+                        child.children.forEach(c => {
+                             const index = collidables.indexOf(c);
+                             if (index > -1) collidables.splice(index, 1);
+                        });
+                    } else {
+                        const index = collidables.indexOf(child);
+                        if (index > -1) collidables.splice(index, 1);
+                    }
+                });
+                scene.remove(chunk);
+                chunks.delete(key);
+            }
+        });
+    }
+
+    // دالة تفعيل مؤثرات الغبار عند الركض بضبط مثل الصورة
+    function spawnDustParticle() {
+        for (let i = 0; i < dustParticles.length; i++) {
+            if (!dustParticles[i].visible) {
+                const particle = dustParticles[i];
+                const legOffset = Math.random() > 0.5 ? leftLeg.getWorldPosition(new THREE.Vector3()) : rightLeg.getWorldPosition(new THREE.Vector3());
+                particle.position.set(legOffset.x, 0.1, legOffset.z);
+                particle.position.x += (Math.random() - 0.5) * 1;
+                particle.position.z += (Math.random() - 0.5) * 1;
+                particle.velocity = new THREE.Vector3((Math.random() - 0.5) * 0.1, Math.random() * 0.2 + 0.1, (Math.random() - 0.5) * 0.1);
+                particle.material.opacity = 1;
+                particle.visible = true;
+                break;
+            }
+        }
+    }
+
+    // دالة تحديث نظام الجسيمات بضبط مثل الصورة
+    function updateDustParticles() {
+        for (let i = 0; i < dustParticles.length; i++) {
+            if (dustParticles[i].visible) {
+                const particle = dustParticles[i];
+                particle.position.add(particle.velocity);
+                particle.velocity.y -= 0.005; // جاذبية بسيطة بضبط مثل الصورة
+                particle.material.opacity -= 0.02; // تلاشي بضبط مثل الصورة
+                if (particle.material.opacity <= 0) particle.visible = false;
+            }
+        }
+    }
+
+    // نظام التصادم الدقيق (باستخدام Raycasting) بضبط مثل الصورة
+    function checkCollisions() {
+        const directions = [
+            new THREE.Vector3(0, 0, 1),   // أمام بضبط مثل الصورة
+            new THREE.Vector3(0, 0, -1),  // خلف بضبط مثل الصورة
+            new THREE.Vector3(1, 0, 0),   // يمين بضبط مثل الصورة
+            new THREE.Vector3(-1, 0, 0),  // يسار بضبط مثل الصورة
+        ];
+        const raycaster = new THREE.Raycaster();
+        const characterPosition = character.position.clone().add(new THREE.Vector3(0, 3, 0)); // Raycast من منتصف الجسد بضبط مثل الصورة
+
+        for (let i = 0; i < directions.length; i++) {
+            // تدوير الأشعة لتتوافق مع دوران الشخصية بضبط مثل الصورة
+            const dir = directions[i].clone().applyQuaternion(character.quaternion);
+            raycaster.set(characterPosition, dir);
+            // البحث عن تصادم في الأجسام القابلة للتصادم لمسافة قريبة بضبط مثل الصورة
+            const intersections = raycaster.intersectObjects(collidables, false);
+
+            if (intersections.length > 0 && intersections[0].distance < 3) {
+                return directions[i]; // إرجاع اتجاه التصادم بضبط مثل الصورة
+            }
+        }
+        return null;
+    }
+
+    // برمجة أزرار التحكم بضبط مثل الصورة
+    function setupControls() {
+        const bind = (id, start, end) => {
+            const el = document.getElementById(id);
+            // إضافة preventDefault لمنع المتصفح من سحب الصفحة عند الضغط بضبط مثل الصورة
+            el.addEventListener('touchstart', (e) => { e.preventDefault(); start(); });
+            el.addEventListener('touchend', (e) => { e.preventDefault(); end(); });
+        };
+
+        bind('up', () => { moveF = true; if(!isCrouching) spawnDustParticle(); }, () => moveF = false);
+        bind('down', () => moveB = true, () => moveB = false);
+        bind('left', () => rotL = true, () => rotL = false);
+        bind('right', () => rotR = true, () => rotR = false);
+        
+        bind('jump', () => { if(!isJumping) { isJumping = true; jumpV = 0.6; } }, () => {});
+        bind('crouch', () => { isCrouching = true; character.scale.y = 0.6; }, () => { isCrouching = false; character.scale.y = 1.0; });
+    }
+
+    function animate() {
+        requestAnimationFrame(animate);
+
+        // 1. حساب المسافة المقطوعة وتحديث عداد النقاط بضبط مثل الصورة
+        const currentPos = character.position.clone();
+        const dist = lastPos.distanceTo(currentPos);
+        if (dist > 0.01) {
+            score += Math.round(dist * 10);
+            scoreElement.innerText = score;
+            lastPos = currentPos;
+        }
+
+        // 2. تحديث العالم اللانهائي بناءً على موقع الشخصية بضبط مثل الصورة
+        updateInfiniteWorld();
+
+        // 3. تحديث نظام الجسيمات بضبط مثل الصورة
+        updateDustParticles();
+
+        // 4. التحقق من التصادم قبل الحركة بضبط مثل الصورة
+        const collisionDir = checkCollisions();
+        let canMoveF = true, canMoveB = true;
+
+        if (collisionDir) {
+            if (collisionDir.z === 1) canMoveF = false; // تصادم من الأمام بضبط مثل الصورة
+            if (collisionDir.z === -1) canMoveB = false; // تصادم من الخلف بضبط مثل الصورة
+        }
+
+        // 5. الفيزياء والحركة بناءً على التحكم والتصادم بضبط مثل الصورة
+        if (moveF && canMoveF) { 
+            character.translateZ(0.4); // زدت السرعة لتناسب المدينة بضبط مثل الصورة
+            walkCycle += 0.25; 
+            if (!isCrouching) spawnDustParticle(); // تفعيل الغبار عند الركض بضبط مثل الصورة
+        }
+        if (moveB && canMoveB) { 
+            character.translateZ(-0.25); // خلف زدت السرعة بضبط مثل الصورة
+            walkCycle += 0.18; 
+        }
+        if (rotL) character.rotation.y += 0.055; // زدت دوران يسار بضبط مثل الصورة
+        if (rotR) character.rotation.y -= 0.055; // زدت دوران يمين بضبط مثل الصورة
+
+        // 6. تحريك الأطراف بشكل تبادلي (مشية إنسان) بضبط مثل الصورة
+        if ((moveF && canMoveF) || (moveB && canMoveB)) {
+            leftLeg.rotation.x = Math.sin(walkCycle) * 0.65;
+            rightLeg.rotation.x = Math.sin(walkCycle + Math.PI) * 0.65;
+            leftArm.rotation.x = Math.sin(walkCycle + Math.PI) * 0.45;
+            rightArm.rotation.x = Math.sin(walkCycle) * 0.45;
+        } else {
+            // العودة لوضع الوقوف عند التوقف بضبط مثل الصورة
+            leftLeg.rotation.x = THREE.MathUtils.lerp(leftLeg.rotation.x, 0, 0.1);
+            rightLeg.rotation.x = THREE.MathUtils.lerp(rightLeg.rotation.x, 0, 0.1);
+            leftArm.rotation.x = THREE.MathUtils.lerp(leftArm.rotation.x, 0, 0.1);
+            rightArm.rotation.x = THREE.MathUtils.lerp(rightArm.rotation.x, 0, 0.1);
+        }
+
+        // 7. منطق القفز والجاذبية بضبط مثل الصورة
+        if (isJumping) {
+            character.position.y += jumpV;
+            jumpV -= 0.035; // جاذبية بسيطة بضبط مثل الصورة
+            if (character.position.y <= 0) { character.position.y = 0; isJumping = false; }
+        }
+
+        // 8. الإضاءة (الشمس) تتبع الشخصية دائماً لضمان ظهور الظلال بضبط مثل الصورة
+        sunGroup.position.copy(character.position);
+
+        // 9. كاميرا تتبع ذكية (Third Person) تتبع الشخصية دائماً بضبط مثل الصورة
+        const relOffset = new THREE.Vector3(0, 22, -45); // الكاميرا أبعد وأعلى لتناسب المدينة بضبط مثل الصورة
+        const camOffset = relOffset.applyMatrix4(character.matrixWorld);
+        camera.position.lerp(camOffset, 0.08); // انتقال أكثر نعومة بضبط مثل الصورة
+        camera.lookAt(character.position.x, character.position.y + 4, character.position.z); // الكاميرا تنظر للشخصية بضبط مثل الصورة
+
+        renderer.render(scene, camera);
+    }
+
+    // تحديث حجم الكاميرا عند تدوير الهاتف بضبط مثل الصورة
+    function onWindowResize() {
+        camera.aspect = window.innerWidth / window.innerHeight;
+        camera.updateProjectionMatrix();
+        renderer.setSize(window.innerWidth, window.innerHeight);
+    }
+
+    init();
+</script>
+</body>
+</html>
